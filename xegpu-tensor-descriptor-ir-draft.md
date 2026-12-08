@@ -1,0 +1,86 @@
+# XeGPU tensor descriptors as typed tile views
+
+**Status:** Draft for discussion. Syntax and migration details are provisional.
+
+## Proposal
+
+**A tensor descriptor is a backing memref type plus a static tile specification. How the backing region was supplied is a constructor detail.** `xegpu.create_nd_tdesc` can take an existing memref SSA value or a raw address with the required metadata. Both forms produce the same `!xegpu.tensor_desc` type for the same backing and tile specification. Consumers neither distinguish the constructors nor require a memref SSA value to exist.
+
+Today, `TensorDescType` records the tile shape, element type, optional descriptor encoding, and optional distribution layout. The backing shape and strides are available from the memref operand or from explicit operands on the raw-address constructor, but they are not part of the resulting type. Static backing facts therefore cannot be recovered from a descriptor's type alone, for example in a callee that receives the descriptor as an argument.
+
+Illustrative type syntax (not accepted today):
+
+```mlir
+!xegpu.tensor_desc<
+  memref<?x4096xf16, strided<[4096, 1], offset: ?>,
+         #xegpu.distributed_memory_space<space = #xegpu.memory_space<global>,
+                                         layout = #layout>>,
+  tile = [8, 16]
+>
+```
+
+- **Backing memref type:** The single source of truth for element type, backing rank, static extents, strides, offset, physical memory space, and XeGPU ownership. Dynamic backing metadata belongs to the SSA value, not the type.
+- **Tile specification:** The static tile shape. The tile rank need not equal the backing rank; preserve the supported rank relationships rather than treating tile and backing dimensions as interchangeable.
+- **Access origin and policy:** `load_nd`, `store_nd`, and `prefetch_nd` continue to supply access offsets. Keep access policy such as boundary checking and block array length distinct from addressing and ownership. This draft does not require moving those settings out of the descriptor encoding; it does propose removing duplicate memory-space information from it.
+
+This is type composition, not subtyping. A descriptor is not interchangeable with a memref: it describes an access tile over a backing region, not an ordinary addressable region or a subview at a fixed origin. In particular, a checked tile access needs the backing bounds, including when a tile reaches the edge of that region.
+
+## Ownership in the memref memory-space attribute
+
+Add a composite `#xegpu.distributed_memory_space` attribute to the backing memref's [`memorySpace` type parameter](mlir/include/mlir/IR/BuiltinTypes.td#L990). The proposed attribute contains a physical space (for example, the existing `#xegpu.memory_space<global>` or `#xegpu.memory_space<slm>`) and a `DistributeLayoutAttr` describing ownership. No separate descriptor layout field is needed. The memref's ordinary layout parameter still describes addressing (for example, strides), not ownership. Two composite attributes with the same physical space but different ownership denote different view types, **not** different hardware address spaces.
+
+The intended owner-computes interpretation is that loads and stores derive the tile's ownership from the backing view. Before adopting the existing `#xegpu.layout` unchanged, define how its ownership coordinates relate to the access offsets and tile dimensions. In particular, if ownership is defined in backing coordinates, a tile at a shifted origin must inherit the corresponding owners; the pattern cannot silently restart at tile coordinate zero. For lower-rank tiles, define the projection explicitly and verify supported cases. Layouts that currently describe a tile relative to its own origin may need restrictions or migration.
+
+## Construction and representation
+
+| Constructor input | Where the backing information comes from |
+| --- | --- |
+| Memref SSA value | An already decorated memref supplies the nested backing type and any dynamic metadata. For a plain memref, the construction may explicitly establish ownership in the result type, provided the element type, shape, addressing layout, and physical memory space are unchanged. An already specified ownership layout must not be silently replaced. |
+| Raw address | The nested backing type specifies static metadata. Address and any required dynamic sizes, strides, and offset come from the constructor operands. No intermediate memref SSA value or allocation is required. |
+
+For the raw-address form, define the address convention explicitly. One option is to take an aligned base plus an element offset, mirroring the backing memref; a caller with the address of logical element zero can use a zero-offset view. In either case, apply the backing offset exactly once. The resulting view is borrowed: constructing it does not grant the right to deallocate the backing storage.
+
+The current raw form accepts `i32`, `i64`, `ui32`, and `ui64` and treats them as global-memory addresses. Whether to add `index` or a typed pointer is independent of the result type change. If `index` is added, the lowering must not assume its configured width is sufficient for the pointer width of every memory space.
+
+**The descriptor can use the same lowered runtime representation as its backing memref.** The tile shape and distribution are static and need no extra runtime fields. This does not require every target to use one ABI, nor does it eliminate target-specific access payloads. Today, `XeGPUToXeVM` converts rank-1 tensor descriptors to an index-sized integer and higher-rank descriptors to `vector<8xi32>`, while its custom memref conversion uses integer addresses. A shared backing representation must still preserve any dynamic bounds, strides, or offsets needed by descriptor consumers; a bare address is not sufficient in general. Pack the hardware access payload from backing metadata, static tile facts, and access operands at lowering time, and reuse that packing when legal.
+
+## Benefits and tradeoffs
+
+- **Constructor-independent consumers.** Loads, stores, and other consumers can use one descriptor contract regardless of where the backing metadata originated.
+- **Static facts survive SSA boundaries.** Verification, specialization, and lowering can query backing rank, static extents, strides, and memory space without inspecting the defining `create_nd_tdesc`.
+- **Separate addressing from ownership.** The memref's physical space and addressing layout describe where elements live; the ownership component describes which lanes or subgroups own them for this access view. Two views over the same backing region can have different ownership. Building a different view is not the same as redistributing a vector that has already been loaded.
+- **More specific type identity.** Descriptors over `memref<1024x4096xf16>` and `memref<?x4096xf16>` are now distinct even if their tile contracts match. If this is burdensome at call boundaries, consider an explicit operation to forget compatible static backing facts rather than erasing them during construction.
+
+Changing anchor layout properties or reduction semantics is out of scope for this type proposal.
+
+## Impacted surfaces
+
+### Direct XeGPU operations
+
+The [ODS definitions](mlir/include/mlir/Dialect/XeGPU/IR/XeGPUOps.td) have one explicit `TensorDesc` producer and four explicit consumers:
+
+| Op | Role | What to update or audit |
+| --- | --- | --- |
+| `xegpu.create_nd_tdesc` | Produces the descriptor | Builders, assembly, and verification for both constructor forms; backing rank/type, supported layout and memory space, and raw metadata consistency. |
+| `xegpu.prefetch_nd` | Consumes the descriptor | Verify access offsets against the applicable tile/access rank; use backing metadata to lower the prefetch. |
+| `xegpu.load_nd` | Consumes the descriptor | Verify the result against the tile and access policy; use the backing type for addressing and bounds. Audit array-length, transpose, and packing cases. |
+| `xegpu.store_nd` | Consumes the descriptor | Verify the stored value against the tile; use the backing type for addressing and bounds. |
+| `xegpu.atomic_rmw` | Consumes the descriptor | Preserve the tile shape constraints on mask, input, and result; audit address calculation in lowering. |
+
+Gather/scatter `xegpu.load`, `xegpu.store`, and `xegpu.prefetch` do not use `TensorDescType`. `create_mem_desc`, `load_matrix`, and `store_matrix` use the separate `MemDescType`; DPAS ops use vectors.
+
+### Indirect surfaces
+
+- **Type definition and APIs:** Update [`XeGPUTypes.td`](mlir/include/mlir/Dialect/XeGPU/IR/XeGPUTypes.td), the parser/printer and verification in [`XeGPUDialect.cpp`](mlir/lib/Dialect/XeGPU/IR/XeGPUDialect.cpp), and descriptor encoding in [`XeGPUAttrs.td`](mlir/include/mlir/Dialect/XeGPU/IR/XeGPUAttrs.td). Audit builders, shape queries, and helpers so `getShape()` still means tile shape and backing queries are explicit. Derive element type, physical space, and ownership from the backing type. Audit memory-space queries such as `XeGPUDialect::isSharedMemory`, and unwrap or lower the composite attribute before generic LLVM address-space conversion.
+- **Producers and rewrites:** [`VectorToXeGPU`](mlir/lib/Conversion/VectorToXeGPU/VectorToXeGPU.cpp) builds descriptors. [XeGPU transforms](mlir/lib/Dialect/XeGPU/Transforms) and [utilities](mlir/lib/Dialect/XeGPU/Utils/XeGPUUtils.cpp) rebuild them in layout propagation/conflict resolution, blocking, workgroup/subgroup/lane distribution, array-length optimization, and peephole optimization. **Preserve the backing type for tile- or policy-only rewrites.** When a rewrite changes ownership, update only the ownership component of the backing type. If it changes the underlying memory interpretation (for example, changes element type), update the backing type and relevant address metadata together.
+- **Generic SSA and interfaces:** Audit function arguments/results, calls, and region/control-flow edges where a descriptor can flow. These are not new XeGPU consumers, but type equality and lowering must work without access to the defining constructor.
+- **Target conversion:** Update [`XeGPUToXeVM`](mlir/lib/Conversion/XeGPUToXeVM/XeGPUToXeVM.cpp) for backing representation, constructor lowering, hardware payload packing, address-space handling, and atomic addressing. Check that both constructors can feed the same lowered consumer with equivalent metadata.
+- **Textual IR and tests:** Update examples, builders, and checked IR in the [XeGPU dialect tests](mlir/test/Dialect/XeGPU), [conversion tests](mlir/test/Conversion/XeGPUToXeVM), and XeGPU integration coverage. Decide whether to make a coordinated syntax update or provide an upgrade path. The old descriptor type does not encode enough backing information for a parser to upgrade it in isolation.
+
+## Suggested validation
+
+1. Round-trip descriptor types with static and dynamic backing metadata, nontrivial strides/offsets, and supported memory spaces. Reject mismatched memref operands and missing or incompatible raw-address metadata.
+2. Build the same descriptor type through both constructors and pass it through a function or region boundary. Check that a consumer can use it without inspecting its producer.
+3. Exercise load, store, prefetch, and atomic lowering on representative supported cases. Include dynamic backing bounds, an edge tile, and a nonzero backing offset to catch loss or double application of metadata.
+4. Check that tile rewrites preserve the backing type, layout propagation changes only its ownership component, and memory reinterpretation rewrites update both the type and addressing metadata coherently.
+5. Test that different ownership layouts in the same physical space lower to the same target address space. Verify ownership at shifted origins and for lower-rank tiles.
