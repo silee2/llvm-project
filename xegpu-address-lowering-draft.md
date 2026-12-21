@@ -1,6 +1,6 @@
 # Defer address calculation in XeGPU lowering
 
-**Status:** Design note. This can be developed independently of the [tensor descriptor IR redesign](xegpu-tensor-descriptor-ir-draft.md), which would make a shared backing representation easier.
+**Status:** Open design discussion. The 1D approaches and tests below are proposals, not agreed implementation or acceptance criteria. This work can be developed independently of the [tensor descriptor IR redesign](xegpu-tensor-descriptor-ir-draft.md), which would make a shared backing representation easier.
 
 ## Problem
 
@@ -28,7 +28,7 @@ Example: a 16-column tile at column 56 of a 64-column surface has eight valid co
 
 Native 2D loads zero-fill elements outside the declared surface, so a separate software bounds check is unnecessary when that surface matches the intended bounds. If a chosen instruction cannot enforce required bounds, prove the access is in bounds, choose a different lowering, or add the required masking/checks. One existing limitation is [batched 2D lowering](mlir/lib/Conversion/XeGPUToXeVM/XeGPUToXeVM.cpp#L227): hardware sees one flattened surface, not individual planes, so crossing a plane boundary can stay in bounds of the flattened surface.
 
-## First implementation and tests
+## Candidate implementation steps and tests
 
 1. **End-to-end target:** Start with a memref-backed, byte-addressable 1D block load through a subview with a nonzero backing offset and a nonzero access offset. Check that the final access uses an element-typed GEP on a typed pointer, that the backing and access offsets are each applied exactly once, and that the memref-derived pointer does not round-trip through an integer.
 2. **Optional smaller first patch:** Keep the current integer base for 1D descriptors, convert it to a pointer once, and emit GEP for the access offset. This improves that path without a descriptor ABI change, but does not by itself defer the memref backing-address calculation in step 1.
