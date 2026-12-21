@@ -1,4 +1,4 @@
-# Separating GPU distribution from Xe-specific lowering
+# Separating compute distribution from Intel GPU feature exposure
 
 **Status:** Design notes and project brief. Proposed IR names and semantics are not upstream commitments.
 
@@ -8,10 +8,10 @@ See the [2027 planning note](xegpu-2027-planning.md) for the roadmap rationale, 
 
 Separate two jobs that XeGPU currently does together:
 
-1. **Distribution:** Decide which execution entity owns each logical element, propagate ownership through ordinary operations, and make communication explicit.
-2. **Xe-specific lowering:** Choose block I/O, DPAS, shuffles, shared local memory (SLM), and instruction tile sizes that implement that distribution on Intel Xe hardware.
+1. **Compute distribution and lowering:** Decide which execution entity owns each logical element, propagate ownership through ordinary operations, lower computation into owner-local fragments, and make required communication explicit.
+2. **Intel GPU feature exposure:** Give frontends and lowering passes explicit operations for Intel GPU features such as native block I/O and DPAS. Intel GPU lowering can select these operations and implement communication using facilities such as shuffles or shared local memory (SLM).
 
-A distribution pass should be able to start from `memref` + `vector` IR with **no XeGPU operations**. XeGPU should be one consumer of the resulting distribution, not a prerequisite for expressing it. The memref attribute may initially live in XeGPU; extracting a reusable interface or dialect is a separate step.
+A distribution pass should be able to start from `memref` + `vector` IR with **no XeGPU operations**. Target capabilities and costs can inform distribution without requiring target-specific operations in that IR. Intel GPU lowering should be one consumer of the resulting distribution; direct-to-XeGPU frontends can still request hardware features explicitly. The memref attribute may initially live in XeGPU; extracting a reusable interface or dialect is a separate step.
 
 ## Frontend handoff: where does ownership come from?
 
@@ -53,9 +53,24 @@ Exercise three variants of the same pipeline:
 | `dist.convert_layout` (working name) | Preserve the logical value and its type while changing the source ownership map to a destination map within a specified execution scope. Do not prescribe shuffles, memory, or another implementation. |
 | Reduction | A local reduction needs no transfer. A cross-owner reduction combines contributions and is not just a layout conversion; its result owners and replication policy must be defined. |
 
-Keep builtin `vector` types unchanged. Derive ownership from producers and indexing semantics; an analysis can track `Value → Ownership` within a pipeline. If distributed IR must survive serialization, calls, or unrelated passes, define durable contracts at the relevant boundaries rather than making every `layout_result_N` annotation permanent. A vector-only function with no memory-backed inputs needs an explicit ownership seed at its boundary.
+Keep builtin `vector` types unchanged. An analysis can track `Value → Ownership` within a pipeline. If a commitment must survive serialization, calls, or unrelated passes, represent it explicitly at the relevant boundary rather than making every `layout_result_N` annotation permanent. When no source or consumer constrains a value, its layout remains unknown until selection.
 
 The explicit operations are semantic, not instruction boundaries. If a target instruction implements both a transpose and the requested ownership change, lowering may fuse `vector.transpose` + `dist.convert_layout`. The same principle applies to a load followed by an explicit conversion: any fusion must implement their combined semantics.
+
+### Where layout decisions come from
+
+1. **Memory-backed values.** Kernel inputs representing arrays commonly arrive as memrefs. The distribution component of the memory-space attribute seeds ownership at a supported load or transfer; a store constrains its input from the destination view. Many ordinary ops carry that ownership forward, possibly through a coordinate mapping. A transpose changes the coordinates used to describe ownership without necessarily moving data between owners.
+2. **Ops that change ownership.** Define an observable default for ops such as reductions: which participants contribute, which receive results, and whether results are replicated. An explicit layout conversion can change who receives the *completed* result, but cannot specify intermediate layouts or change who participated in the original operation. At a given scope, users who need a different decomposition can express the steps and ownership changes explicitly. Multi-level lowering also needs a way to express decisions deferred to a lower scope.
+3. **Cooperative ops with layout requirements.** Some ops constrain the layouts of particular operands and results. A committed hardware operation can impose hard constraints; for a generic op, the requirements of a candidate cooperative implementation apply only if that implementation is chosen. Feed these constraints into propagation in both directions. Do not silently overwrite a conflicting producer contract.
+4. **Constants and other source ops.** An unannotated vector constant has no input layout to inherit, so consumer constraints can flow backward and guide how to materialize it. Also allow a producer-side seed that says whether the logical value is replicated across participants or distributed by an explicit map at a given scope. Such a seed drives forward propagation. A splat is a property of the literal, not proof of replication; neither replication nor distribution dictates whether the constant uses shared storage. Leave the IR syntax open (a layout annotation or an explicit source contract are candidates). A constant with required distributed ownership is a source with that ownership from the start, not necessarily a replicated constant followed by communication.
+
+### Layouts of intermediates introduced during lowering
+
+A workgroup-level plan can commit which subgroup owns an external result without specifying how lanes inside that subgroup own private intermediates that do not exist yet. For example, a reduction can produce partial-result vectors only when decomposed at a lower scope. A conversion on the final result cannot tell those partial vectors how to distribute their elements.
+
+As a design proposal, give each hierarchy edge an explicit input/output ownership contract where ownership is already committed. When a lowering hook introduces new values, expose their layout relationships and any implementation constraints to the same propagation engine at that scope, then resolve those intermediate layouts before lowering further. The lower-level decision may refine the parent layout, but it must preserve the parent contract. If a decomposition is legal only for certain boundary layouts, surface that requirement before selecting it; if it cannot honor an already committed contract, reject the candidate rather than silently changing the contract. This leaves intermediate layouts inferable by default, while allowing an explicit scoped requirement where a caller needs to control a finer level. How to represent that requirement across lowering boundaries remains open.
+
+A follow-up test can hold a reduction's subgroup-level result layout fixed, lower it through two legal decompositions, and verify their lane-level partial-result layouts independently. A decomposition that violates the subgroup contract must not be selected.
 
 ### Selecting ownership when the user supplies no layout
 
@@ -63,13 +78,15 @@ An unspecified layout is **unknown**, not a default or a commitment to replicati
 
 Today, [`xegpu-propagate-layout`](mlir/lib/Dialect/XeGPU/Transforms/XeGPUPropagateLayout.cpp#L64) combines target-dependent anchor setup, backward requests (one requested layout per value, with the nearest consumer prevailing in the backward scan), forward fill, and conflict resolution. This is a useful baseline, but a local request winning during traversal is not the same as choosing a good plan across all uses. Fan-out can make that distinction visible: two consumers can request different layouts even though the producer can commit to only one.
 
+Keep the **propagation algorithm target-independent**. Operation rules supply semantic layout relationships, such as how a transpose permutes ownership. A separate target hook can supply default layout constraints for an op at the current execution scope: required constraints for operations already committed to hardware-specific semantics, and preferred layouts or candidate-specific constraints for generic ops. A default for a generic op must not override explicit ownership or rule out a legal fallback. The shared engine propagates these inputs, checks compatibility across uses, and reports conflicts without consulting chip or microarchitecture identifiers. This hook supplies constraints; it does not rewrite ops or choose how to lower communication.
+
 A first prototype can use a small, deterministic set of candidates rather than a global solver:
 
-1. Collect required layouts, local ownership relationships, and legal candidate instruction/fragment layouts from the target's `uArch` information. Keep alternative implementations available where supported.
+1. Collect explicit ownership requirements and local layout relationships from the IR and operation rules. Query the target hook for default constraints and candidate instruction/fragment layouts. Keep alternative implementations available where supported.
 2. Choose a compatible plan for each value and account for **all** of its uses. Rank legal plans separately from legality, for example by the cost of the required redistribution and the selected instructions.
 3. Commit ownership, then materialize explicit conversions at conflicting uses. Once committed, lower without silently changing ownership. If no plan is supported, diagnose the conflicting requirements.
 
-A useful follow-up test starts with no user layouts and a value with two consumers that prefer different layouts. Check that selection is deterministic, respects any hard requirements, and avoids unnecessary redistribution when a compatible plan exists. This is a separate milestone from proving that propagation works when ownership is already supplied.
+A useful follow-up test starts with no user layouts and a value with two consumers that prefer different layouts. Check that selection is deterministic, respects any hard requirements, and avoids unnecessary redistribution when a compatible plan exists. Run the same IR with two sets of target defaults to check that they can change the selected layout without changing the propagation rules or overriding explicit ownership in an annotated variant. This is a separate milestone from proving that propagation works when ownership is already supplied.
 
 ### Reduction policy
 
@@ -97,9 +114,16 @@ Distinguish two cases before treating a missing annotation as an input to layout
 
 For the initial prototype, support only view operations whose coordinate mapping can be tracked. Do not silently accept accesses through unmodeled aliases or calls that may access the same storage; require an explicit boundary with defined ownership semantics, or reject them as unsupported. This is a conservative prototype rule, not a claim that every unannotated alias is a violation.
 
-## One distribution engine, multiple lowering hooks
+## One distribution engine, customizable lowering hooks
 
-Workgroup → subgroup and subgroup → lane can use the same structural algorithm: given a parent tile and a child ownership map, compute child fragments, map fragment coordinates back to the parent, and rewrite owner-local computation. The engine can run once per hierarchy edge without requiring a different implementation for each edge. Keep level-specific materialization where execution actually differs.
+Workgroup → subgroup and subgroup → lane can use the same structural algorithm: given a parent tile and a child ownership map, compute child fragments and map fragment coordinates back to the parent. The engine runs once per hierarchy edge and supplies that edge and its fragment mapping to the rewrite rules. It does not need a separate implementation for every GPU or execution level.
+
+- **Operation rules** describe how an op maps its inputs and results onto fragments and which values must cross owner boundaries. For example, a transpose permutes fragment coordinates, whereas a reduction may need to combine partial results from several owners. A rule can handle multiple hierarchy edges when the semantics are the same.
+- **Target hooks** expose capabilities and costs for the current execution scope, materialize owner-local work and communication, and optionally provide specialized lowering for a supported op and edge. Keep a shared rule as the default where it applies. If neither the shared rule nor a target specialization can lower a case legally, report it as unsupported rather than silently changing ownership.
+
+**Specialize within the Intel GPU family, too.** When lowering a common dialect op (for example, `vector.transfer_read`) to XeGPU, derive capabilities from the selected Intel target and register the hooks it supports. If one generation supports a native block-access form another lacks, enable that hook only where supported and keep a shared fallback where legal. Chip and microarchitecture knowledge stays in the target capability mapping rather than in a single handler with generation branches. Hooks still check per-op legality, such as tile shape and alignment, and generations with the same capabilities can reuse them.
+
+The prototype need not choose an upstream extension mechanism. A small set of registered patterns or callbacks is enough to test whether another edge or target capability set can change materialization without changing ownership analysis or fragment mapping.
 
 **Blocking is separate from distribution.** If an owner’s `32×32` tile exceeds the `16×16` logical tile handled by a selected instruction at that same scope, split it without changing owners. An instruction’s collective tile size and its per-lane register fragment are not interchangeable. Blocking and distribution can share fragment and tiling utilities without becoming one semantic decision.
 

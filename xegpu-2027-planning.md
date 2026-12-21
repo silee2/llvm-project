@@ -1,8 +1,14 @@
-# XeGPU 2027 planning: ownership and address lowering
+# XeGPU 2027 planning: compute distribution and Intel GPU features
 
 **Status:** December 2026 discussion draft. Priorities are recommendations, not commitments.
 
-## Framing
+## Long-term goal
+
+Separate **distributing and lowering parallel computation** from **exposing Intel GPU hardware features**. A Vector-first pipeline should be able to express and verify element ownership, partition work across execution scopes, and represent required communication without introducing XeGPU operations. An Intel GPU lowering can then use XeGPU to express hardware-specific operations such as DPAS and native block I/O. Frontends that want those features explicitly should still be able to use XeGPU directly.
+
+The separation is about what the IR must express, not about ignoring the target. Intel GPU capabilities and costs can guide choices about layouts, fragments, and communication without making Intel-specific operations a prerequisite for expressing distribution.
+
+## Near-term framing
 
 These items are **correctness and optimization prerequisites**, not one large redesign. They are worth evaluating on the guarantees they establish, the lowering paths they simplify, and the optimizations they make easier to implement and verify. Do not claim a speedup from a type change, a pass refactor, or a shorter LLVM IR sequence alone. Where the case is performance, bring a representative kernel and measure it.
 
