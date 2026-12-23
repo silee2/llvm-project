@@ -154,3 +154,9 @@ Milestones 1–3 are a standalone internship project; milestone 4 is a stretch g
 - Current explicit Xe operation and target lowering: [`xegpu.convert_layout`](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/include/mlir/Dialect/XeGPU/IR/XeGPUOps.td#L1234) and [XeGPU-to-XeVM conversion](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/lib/Conversion/XeGPUToXeVM/XeGPUToXeVM.cpp).
 - Separate lowering follow-up: **Defer address calculation in XeGPU lowering** (#2169). This can be prototyped independently of distribution and the tensor descriptor type migration.
 - Upstream precedents: [`shard`](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/docs/Dialects/Shard.md) models distribution and collectives over device grids without putting sharding in tensor types; [GPU/Vector distribution patterns](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/include/mlir/Dialect/Vector/Transforms/VectorDistribution.h) distribute vector work across lanes. Neither is a drop-in implementation of memref-seeded ownership and explicit intra-GPU layout conversion.
+
+## Newcomer / intern suitability
+
+- **Mental complexity:** Medium–High (viable for a 6+ month intern with strong compiler fundamentals, though heavier for a complete MLIR newcomer).
+- **Why:** Even the narrowed prototype spans multiple MLIR subsystems at once (Tensor encodings, One-Shot Bufferization aliasing/reuse, MemRef memory spaces and subviews, Vector ops, and XeGPU distribution).
+- **Suggested onboarding sequence:** Start with the current XeGPU pipeline documentation follow-up from #2166, then build Milestones 1–3 starting from already-decorated `memref` + `vector` IR before adding the tensor-to-memref bufferization handoff.

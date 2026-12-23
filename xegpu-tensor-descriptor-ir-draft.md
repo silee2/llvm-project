@@ -109,3 +109,9 @@ Gather/scatter `xegpu.load`, `xegpu.store`, and `xegpu.prefetch` do not use `Ten
 - [ ] Exercise load, store, prefetch, and atomic lowering on representative supported cases. Include dynamic backing bounds, an edge tile, and a nonzero backing offset to catch loss or double application of metadata.
 - [ ] Check that tile rewrites preserve the backing type, layout propagation changes only its ownership component, and memory reinterpretation rewrites update both the type and addressing metadata coherently.
 - [ ] Test that different ownership layouts in the same physical space lower to the same target address space. Verify ownership at shifted origins and for lower-rank tiles.
+
+## Newcomer / intern suitability
+
+- **Mental complexity:** High (best kept with a core team member rather than a newcomer to MLIR/XeGPU).
+- **Why:** Cross-cutting IR type redesign touching TableGen ODS, custom parser/printer, XeGPU verifiers, `VectorToXeGPU`, all XeGPU transforms/utilities, `XeGPUToXeVM`, calling conventions, and the full test suite, with high upstream review surface.
+- **Scoped exception:** The standalone Triton pointer interoperability follow-up is better isolated, though it still requires ramping up on both Triton and MLIR `ptr`/memref lowering.

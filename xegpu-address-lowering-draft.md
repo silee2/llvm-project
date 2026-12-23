@@ -36,3 +36,9 @@ Native 2D loads zero-fill elements outside the declared surface, so a separate s
 2. **Optional smaller first patch:** Keep the current integer base for 1D descriptors, convert it to a pointer once, and emit GEP for the access offset. This improves that path without a descriptor ABI change, but does not by itself defer the memref backing-address calculation in step 1.
 3. **2D regression:** Exercise an edge tile through a subview. Check that the chosen surface base, bounds, and pitch describe the same surface, and that tile X/Y stay separate. Include a batched case if changing the higher-rank representation.
 4. **Extend selectively:** Audit gather/scatter, SLM, raw addresses, and packed sub-byte formats. Use the target data layout and address-space index width; don't add `inbounds` or no-wrap flags without proof. Packed elements may need byte addressing plus element selection rather than GEP using the logical element type.
+
+## Newcomer / intern suitability
+
+- **Mental complexity:** Medium (strong follow-on task for a 6+ month intern, e.g., after #2168).
+- **Why:** Concentrated at a clear dialect boundary (`XeGPUToXeVM` and standard `LLVMCommon` memref lowering) with incremental milestones (small 1D GEP patch → preserving memref pointers through subviews → 2D edge-tile regressions → auditing gather/scatter and SLM).
+- **Guidance needed:** Upfront alignment on the 1D design path and review of subtle surface-bounds edge cases (rebasing vs. preserving parent surface bounds).

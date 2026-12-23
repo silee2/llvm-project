@@ -30,3 +30,9 @@ In workgroup mode on that revision, a store with only `inst_data = [16, 16]` los
 - [ ] On `cri`, keep `[8, 32]` legal for the unpacked `f16` load, reject `[8, 32]` for the `f16` store **before blocking**, and accept `[8, 16]` for the store. Also check a height failure such as `[16, 16]` and that the unannotated store still picks a legal tile.
 - [ ] Cover both a partial tile-only layout and one with compatible subgroup fields. An unsupported requirement must not disappear during propagation. Add prefetch-specific coverage using its own instruction limits rather than assuming it follows the load or store rules.
 - [ ] Audit DPAS operand/result layout agreement and non-layout overrides separately. The baseline already shows why a broader audit is useful: changing only `l2_hint` from `write_back` to `uncached` on a tested store produced the same `Use_Default` XeVM cache control. No DPAS redesign, cache-hint policy change, or distribution refactor is required for the first milestone.
+
+## Newcomer / intern suitability
+
+- **Mental complexity:** Low–Medium (best onboarding task for someone new to MLIR and XeGPU).
+- **Why:** Narrow, self-contained surface (`uArchBase.h`, `XeGPULayoutImpl.cpp`, XeGPU verifiers, and `XeVMDialect.cpp` as a concrete oracle for hardware limits) with fast, pure `mlir-opt` lit-test feedback.
+- **6-month growth arc:** Land `inst_data` validation on 2D block I/O early, then expand into prefetch limits, DPAS layout agreement, and non-layout overrides (such as `l2_hint`), or transition into #2169.
