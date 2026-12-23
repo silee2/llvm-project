@@ -1,8 +1,8 @@
 # Separating compute distribution from Intel GPU feature exposure
 
-**Status:** Design notes and project brief. Proposed IR names and semantics are not upstream commitments.
-
-See the [2027 planning note](xegpu-2027-planning.md) for the roadmap rationale, priorities, and evidence needed to expand scope.
+> [!NOTE]
+> **Parent issue:** #2166
+> **Status:** Design notes and project brief. Proposed IR names and semantics are not upstream commitments. See the parent umbrella issue (#2166) for the roadmap rationale, priorities, and evidence needed to expand scope.
 
 ## Goal
 
@@ -15,7 +15,7 @@ A distribution pass should be able to start from `memref` + `vector` IR with **n
 
 ## Frontend handoff: where does ownership come from?
 
-Two entry paths matter today. A frontend lowering directly to XeGPU can attach XeGPU layouts to the ops or descriptors it creates, but the frontend has to decide how to express and transport that intent. A frontend lowering through ordinary `vector` IR has no standard element-ownership field on vector types or transfers. For example, [`VectorToXeGPU`'s block transfer lowering](mlir/lib/Conversion/VectorToXeGPU/VectorToXeGPU.cpp#L1017) builds a tile descriptor without an ownership layout; later XeGPU propagation can infer one. Tile shape, strides, and execution mapping can inform that inference, but they do not by themselves specify which entity owns each element.
+Two entry paths matter today. A frontend lowering directly to XeGPU can attach XeGPU layouts to the ops or descriptors it creates, but the frontend has to decide how to express and transport that intent. A frontend lowering through ordinary `vector` IR has no standard element-ownership field on vector types or transfers. For example, [`VectorToXeGPU`'s block transfer lowering](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/lib/Conversion/VectorToXeGPU/VectorToXeGPU.cpp#L1017) builds a tile descriptor without an ownership layout; later XeGPU propagation can infer one. Tile shape, strides, and execution mapping can inform that inference, but they do not by themselves specify which entity owns each element.
 
 Define a shared handoff rather than requiring every frontend to invent a route to XeGPU anchor attributes:
 
@@ -27,9 +27,9 @@ Both the direct-to-XeGPU and Vector-first paths should be able to carry the same
 
 ### Tensor-to-memref bufferization
 
-A [ranked tensor's optional `encoding`](mlir/include/mlir/IR/BuiltinTypes.td#L1236) can carry frontend ownership before bufferization. It is a single attribute slot, so a frontend that already uses an encoding must compose the ownership information with it rather than overwrite it. At bufferization, translate the ownership into the composite memref memory-space attribute, keeping it distinct from the physical memory space.
+A [ranked tensor's optional `encoding`](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/include/mlir/IR/BuiltinTypes.td#L1236) can carry frontend ownership before bufferization. It is a single attribute slot, so a frontend that already uses an encoding must compose the ownership information with it rather than overwrite it. At bufferization, translate the ownership into the composite memref memory-space attribute, keeping it distinct from the physical memory space.
 
-[`BufferizationOptions::defaultMemorySpaceFn`](mlir/include/mlir/Dialect/Bufferization/IR/BufferizableOpInterface.h#L275) is an existing hook for this translation: it receives a tensor-like type and can return a memory-space attribute. It is a **defaulting hook**, not a callback for every tensor-to-buffer mapping. For example, [`alloc_tensor` with a copy operand](mlir/lib/Dialect/Bufferization/Transforms/BufferizableOpInterfaceImpl.cpp#L76) can inherit the source buffer's memory space instead. Audit existing-buffer and alias paths as well as paths that query the default.
+[`BufferizationOptions::defaultMemorySpaceFn`](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/include/mlir/Dialect/Bufferization/IR/BufferizableOpInterface.h#L275) is an existing hook for this translation: it receives a tensor-like type and can return a memory-space attribute. It is a **defaulting hook**, not a callback for every tensor-to-buffer mapping. For example, [`alloc_tensor` with a copy operand](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/lib/Dialect/Bufferization/Transforms/BufferizableOpInterfaceImpl.cpp#L76) can inherit the source buffer's memory space instead. Audit existing-buffer and alias paths as well as paths that query the default.
 
 If every relevant tensor has a required layout and all participating buffers are derived from those tensors, their **backing ownership does not need to be inferred**. Vector values and lower-level intermediates can still need layout selection. Multiple tensor SSA values may bufferize to the same storage, so compare their required ownership in common backing coordinates, not by raw attribute equality. A view can change coordinate order or origin without changing who owns any element. If tensors require different owners for the same backing elements at the same scope, avoid incompatible reuse or diagnose it. Changing a committed backing ownership contract is outside the first prototype.
 
@@ -76,7 +76,7 @@ A follow-up test can hold a reduction's subgroup-level result layout fixed, lowe
 
 An unspecified layout is **unknown**, not a default or a commitment to replication. Separate hard ownership requirements (explicit contracts or already committed ownership) from preferences (coalescing, fewer conversions, lower register pressure). Ordinary op semantics constrain how layouts relate; often the only target-specific hard restrictions are the fragment and participation rules of an instruction. A constraint of an optional fast path is hard **if that path is selected**, not a requirement of the original generic vector program.
 
-Today, [`xegpu-propagate-layout`](mlir/lib/Dialect/XeGPU/Transforms/XeGPUPropagateLayout.cpp#L64) combines target-dependent anchor setup, backward requests (one requested layout per value, with the nearest consumer prevailing in the backward scan), forward fill, and conflict resolution. This is a useful baseline, but a local request winning during traversal is not the same as choosing a good plan across all uses. Fan-out can make that distinction visible: two consumers can request different layouts even though the producer can commit to only one.
+Today, [`xegpu-propagate-layout`](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/lib/Dialect/XeGPU/Transforms/XeGPUPropagateLayout.cpp#L64) combines target-dependent anchor setup, backward requests (one requested layout per value, with the nearest consumer prevailing in the backward scan), forward fill, and conflict resolution. This is a useful baseline, but a local request winning during traversal is not the same as choosing a good plan across all uses. Fan-out can make that distinction visible: two consumers can request different layouts even though the producer can commit to only one.
 
 Keep the **propagation algorithm target-independent**. Operation rules supply semantic layout relationships, such as how a transpose permutes ownership. A separate target hook can supply default layout constraints for an op at the current execution scope: required constraints for operations already committed to hardware-specific semantics, and preferred layouts or candidate-specific constraints for generic ops. A default for a generic op must not override explicit ownership or rule out a legal fallback. The shared engine propagates these inputs, checks compatibility across uses, and reports conflicts without consulting chip or microarchitecture identifiers. This hook supplies constraints; it does not rewrite ops or choose how to lower communication.
 
@@ -94,7 +94,7 @@ A reasonable first step is to document and test standard XeGPU lowering semantic
 
 ## Memrefs and tensor descriptors
 
-See the [tensor descriptor IR draft](xegpu-tensor-descriptor-ir-draft.md) for the type, constructor rules, and direct/indirect migration surfaces.
+See **XeGPU tensor descriptors as typed tile views** (#2170) for the type, constructor rules, and direct/indirect migration surfaces.
 
 - Put ownership on the memref view via a composite memory-space attribute containing **physical memory space** and **distribution layout**. Keep strided addressing in the ordinary memref layout. Distribution reads ownership; address-space lowering uses the physical space. Different ownership maps need not mean different hardware address spaces.
 - Make `!xegpu.tensor_desc` a backing memref type plus a static per-block tile shape and any retained access encoding. Whether construction starts from a memref SSA value or a raw address and metadata is a constructor detail. Both forms produce the same type when the backing type, tile shape, and retained encoding match, and can share the backing memref’s runtime representation. Packing a native access payload remains a lowering decision.
@@ -150,7 +150,7 @@ Milestones 1–3 are a standalone internship project; milestone 4 is a stretch g
 
 ## Starting points in the tree
 
-- Current XeGPU distribution: [layout propagation](mlir/lib/Dialect/XeGPU/Transforms/XeGPUPropagateLayout.cpp), [workgroup to subgroup](mlir/lib/Dialect/XeGPU/Transforms/XeGPUWgToSgDistribute.cpp), [subgroup to lane](mlir/lib/Dialect/XeGPU/Transforms/XeGPUSgToLaneDistribute.cpp), and [instruction blocking](mlir/lib/Dialect/XeGPU/Transforms/XeGPUBlocking.cpp).
-- Current explicit Xe operation and target lowering: [`xegpu.convert_layout`](mlir/include/mlir/Dialect/XeGPU/IR/XeGPUOps.td#L1234) and [XeGPU-to-XeVM conversion](mlir/lib/Conversion/XeGPUToXeVM/XeGPUToXeVM.cpp).
-- Separate lowering follow-up: [defer address calculation and preserve declared 2D surfaces](xegpu-address-lowering-draft.md). This can be prototyped independently of distribution and the tensor descriptor type migration.
-- Upstream precedents: [`shard`](mlir/docs/Dialects/Shard.md) models distribution and collectives over device grids without putting sharding in tensor types; [GPU/Vector distribution patterns](mlir/include/mlir/Dialect/Vector/Transforms/VectorDistribution.h) distribute vector work across lanes. Neither is a drop-in implementation of memref-seeded ownership and explicit intra-GPU layout conversion.
+- Current XeGPU distribution: [layout propagation](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/lib/Dialect/XeGPU/Transforms/XeGPUPropagateLayout.cpp), [workgroup to subgroup](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/lib/Dialect/XeGPU/Transforms/XeGPUWgToSgDistribute.cpp), [subgroup to lane](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/lib/Dialect/XeGPU/Transforms/XeGPUSgToLaneDistribute.cpp), and [instruction blocking](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/lib/Dialect/XeGPU/Transforms/XeGPUBlocking.cpp).
+- Current explicit Xe operation and target lowering: [`xegpu.convert_layout`](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/include/mlir/Dialect/XeGPU/IR/XeGPUOps.td#L1234) and [XeGPU-to-XeVM conversion](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/lib/Conversion/XeGPUToXeVM/XeGPUToXeVM.cpp).
+- Separate lowering follow-up: **Defer address calculation in XeGPU lowering** (#2169). This can be prototyped independently of distribution and the tensor descriptor type migration.
+- Upstream precedents: [`shard`](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/docs/Dialects/Shard.md) models distribution and collectives over device grids without putting sharding in tensor types; [GPU/Vector distribution patterns](https://github.com/llvm/llvm-project/blob/15fe47ffaeac/mlir/include/mlir/Dialect/Vector/Transforms/VectorDistribution.h) distribute vector work across lanes. Neither is a drop-in implementation of memref-seeded ownership and explicit intra-GPU layout conversion.

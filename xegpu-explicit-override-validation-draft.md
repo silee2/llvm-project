@@ -1,6 +1,8 @@
 # Validate explicit XeGPU lowering overrides
 
-**Status:** Proposed, independently shippable 2027 correctness and diagnostics milestone. Start with `inst_data` on 2D block I/O; broader attribute coverage is follow-up work.
+> [!NOTE]
+> **Parent issue:** #2166
+> **Status:** Proposed, independently shippable 2027 correctness and diagnostics milestone. Start with `inst_data` on 2D block I/O; broader attribute coverage is follow-up work.
 
 ## Baseline and motivation
 
@@ -25,6 +27,6 @@ In workgroup mode on that revision, a store with only `inst_data = [16, 16]` los
 
 ## First acceptance tests
 
-- On `cri`, keep `[8, 32]` legal for the unpacked `f16` load, reject `[8, 32]` for the `f16` store **before blocking**, and accept `[8, 16]` for the store. Also check a height failure such as `[16, 16]` and that the unannotated store still picks a legal tile.
-- Cover both a partial tile-only layout and one with compatible subgroup fields. An unsupported requirement must not disappear during propagation. Add prefetch-specific coverage using its own instruction limits rather than assuming it follows the load or store rules.
-- Audit DPAS operand/result layout agreement and non-layout overrides separately. The baseline already shows why a broader audit is useful: changing only `l2_hint` from `write_back` to `uncached` on a tested store produced the same `Use_Default` XeVM cache control. No DPAS redesign, cache-hint policy change, or distribution refactor is required for the first milestone.
+- [ ] On `cri`, keep `[8, 32]` legal for the unpacked `f16` load, reject `[8, 32]` for the `f16` store **before blocking**, and accept `[8, 16]` for the store. Also check a height failure such as `[16, 16]` and that the unannotated store still picks a legal tile.
+- [ ] Cover both a partial tile-only layout and one with compatible subgroup fields. An unsupported requirement must not disappear during propagation. Add prefetch-specific coverage using its own instruction limits rather than assuming it follows the load or store rules.
+- [ ] Audit DPAS operand/result layout agreement and non-layout overrides separately. The baseline already shows why a broader audit is useful: changing only `l2_hint` from `write_back` to `uncached` on a tested store produced the same `Use_Default` XeVM cache control. No DPAS redesign, cache-hint policy change, or distribution refactor is required for the first milestone.
